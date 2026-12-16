@@ -40,7 +40,7 @@ struct SharedHistories;
 // its previous state when we retract a move. Whenever a move is made on the
 // board (by calling Position::do_move), a StateInfo object must be passed.
 
-struct StateInfo {
+struct alignas(64) StateInfo {
 
     // Copied when making a move
     Key    materialKey;
@@ -54,16 +54,18 @@ struct StateInfo {
     Square epSquare;
 
     // Not copied when making a move (will be recomputed anyhow)
-    Key                key;
-    Bitboard           checkersBB;
-    Bitboard           blockersForKing[COLOR_NB];
-    Bitboard           pinners[COLOR_NB];
-    Bitboard           checkSquares[PIECE_TYPE_NB];
-    Bitboard           threats[PIECE_TYPE_NB];
-    Piece              capturedPiece;
-    int                repetition;
-    std::array<u8, 32> piecePlacement;
+    Key      key;
+    Bitboard checkersBB;
+    Bitboard blockersForKing[COLOR_NB];
+    Bitboard pinners[COLOR_NB];
+    Bitboard checkSquares[PIECE_TYPE_NB];
+    Bitboard threats[PIECE_TYPE_NB];
+    Piece    capturedPiece;
+    Move     lastMove;
+    int      repetition;
 };
+
+static_assert(sizeof(StateInfo) == 256);
 
 // This error should be used whenever a position is suspected to be unsupported
 // by the engine. In particular positions that may cause hard errors like segmentation fault.
@@ -200,6 +202,7 @@ class Position {
                      DirtyPiece* const   dp  = nullptr);
     template<bool AfterMove = false>
     Key adjust_key50(Key k) const;
+    bool same_piece_placement(int plies, Square s1 = SQ_NONE, Square s2 = SQ_NONE) const;
 
     // Data members
     std::array<Piece, SQUARE_NB>        board;

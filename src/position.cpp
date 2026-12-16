@@ -52,7 +52,7 @@ namespace Zobrist {
 constexpr Key side = 1ULL;
 
 // No combination of ep and castling key components may cancel, so that a
-// matching piecePlacement and Zobrist key guarantee a unique position.
+// matching piece placement and Zobrist key guarantee a unique position.
 static_assert(
   [] {
       for (int a = 0; a < CASTLING_RIGHT_NB; ++a)
@@ -69,7 +69,7 @@ static_assert(
                   }
       return true;
   }(),
-  "Zobrist ep/castling keys must not cancel: matching piecePlacement "
+  "Zobrist ep/castling keys must not cancel: matching piece placement "
   "and key guarantee a unique position");
 
 // the least significant bit is reserved for the side to move
@@ -94,28 +94,6 @@ constexpr std::string_view PieceToChar(" PNBRQK  pnbrqk");
 
 static constexpr Piece Pieces[] = {W_PAWN, W_KNIGHT, W_BISHOP, W_ROOK, W_QUEEN, W_KING,
                                    B_PAWN, B_KNIGHT, B_BISHOP, B_ROOK, B_QUEEN, B_KING};
-
-// Pack pieces into nibbles: lower half of the board to even nibbles, upper half to odd nibbles
-inline std::array<u8, 32> pack_pieces(const std::array<Piece, SQUARE_NB>& arr) {
-    std::array<u8, 32> p;
-    for (int k = 0; k < 32; k += 8)
-    {
-        u64 a, b;
-        memcpy(&a, &arr[k], 8);
-        memcpy(&b, &arr[k + 32], 8);
-        a |= b << 4;
-        memcpy(&p[k], &a, 8);
-    }
-    return p;
-}
-
-inline void swap_nibble(std::array<u8, 32>& p, Square s1, Square s2) {
-    int i1 = int(s1) & 31, sh1 = (int(s1) & 0x20) >> 3;
-    int i2 = int(s2) & 31, sh2 = (int(s2) & 0x20) >> 3;
-    int swap = ((p[i1] >> sh1) ^ (p[i2] >> sh2)) & 0xF;
-    p[i1] ^= swap << sh1;
-    p[i2] ^= swap << sh2;
-}
 
 }  // namespace
 
@@ -628,8 +606,6 @@ void Position::set_state() const {
 
     st->key ^= Zobrist::castling[st->castlingRights];
     st->materialKey = compute_material_key();
-
-    st->piecePlacement = pack_pieces(board);
 }
 
 Key Position::compute_material_key() const {
@@ -1095,16 +1071,15 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
         }
     }
 
-    // Set capture piece
+    // Set capture piece and last move
     st->capturedPiece = captured;
+    st->lastMove      = m;
 
     // Calculate checkers bitboard (if move gives check)
     st->checkersBB = givesCheck ? attackers_to(square<KING>(them)) & pieces(us) : 0;
 
     // Update king attacks used for fast check detection
     set_extra_bitboards();
-
-    st->piecePlacement = pack_pieces(board);
 
     // Calculate the repetition info. It is the ply distance from the previous
     // occurrence of the same position, negative in the 3-fold case, or zero
@@ -1113,7 +1088,7 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
     for (int i = 4; i <= st->repWindow; i += 2)
     {
         StateInfo* stp = &stateInfos[(stateIdx - i) & (MAX_HIST - 1)];
-        if (stp->key == st->key && stp->piecePlacement == st->piecePlacement)
+        if (stp->key == st->key && same_piece_placement(i))
         {
             st->repetition = stp->repetition ? -i : i;
             break;
@@ -1402,8 +1377,6 @@ void Position::do_null_move() {
 
     // Remaining fields are recomputed, invalidated or overwritten below.
     std::memcpy(st, previousSt, offsetof(StateInfo, blockersForKing));
-    st->piecePlacement = previousSt->piecePlacement;
-
 
     if (st->epSquare != SQ_NONE)
     {
@@ -1601,18 +1574,12 @@ bool Position::upcoming_repetition(int ply) const {
                 Square s2   = move.to_sq();
 
                 // The path must be clear of pieces for a move to be legal.
-                if (!((between_bb(s1, s2) ^ s2) & pieces()))
+                if (!((between_bb(s1, s2) ^ s2) & pieces()) && same_piece_placement(i, s1, s2))
                 {
-                    auto b = st->piecePlacement;
-                    swap_nibble(b, s1, s2);
-
-                    if (b == stp->piecePlacement)
-                    {
-                        // For nodes before or at the root, check that the move is a
-                        // repetition rather than a move to the current position.
-                        if (ply > i || stp->repetition)
-                            return true;
-                    }
+                    // For nodes before or at the root, check that the move is a
+                    // repetition rather than a move to the current position.
+                    if (ply > i || stp->repetition)
+                        return true;
                 }
 
                 break;
@@ -1624,6 +1591,22 @@ bool Position::upcoming_repetition(int ply) const {
         }
     }
     return false;
+}
+
+
+bool Position::same_piece_placement(int plies, Square s1, Square s2) const {
+    auto tmp = board;
+    for (int k = 0; k < plies; ++k)
+    {
+        Move m = stateInfos[(stateIdx - k) & (MAX_HIST - 1)].lastMove;
+        assert(m.is_ok());
+        if (m.type_of() == CASTLING)
+            return false;
+        std::swap(tmp[m.from_sq()], tmp[m.to_sq()]);
+    }
+    if (s1 != SQ_NONE)
+        std::swap(tmp[s1], tmp[s2]);
+    return tmp == board;
 }
 
 
